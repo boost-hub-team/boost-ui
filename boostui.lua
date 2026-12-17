@@ -1226,4 +1226,354 @@ function BoostUI:SetTheme(name)
 	return Themes[name]
 end
 
+--============================================================
+-- KEY SYSTEM (separate premium authentication window)
+--============================================================
+
+-- config:
+--   Title            string, default "BoostUI"
+--   Subtitle         string, welcome message
+--   Note             string, small helper line above the input
+--   Theme            string, default "DarkPurple"
+--   Keys             array<string> of valid keys, OR
+--   KeyCheck         function(key: string): boolean, boolean  -- (isValid, errorMessage?)
+--                    used instead of Keys when remote/server-side validation is wanted
+--   SaveKey          boolean, default true. Persists a valid key to disk via writefile
+--                    and skips the prompt next time (fulfills "Remember authorization")
+--   GetKeyLink       string, URL opened by the "Get Key" button (copied to clipboard if
+--                    setclipboard exists, since Roblox can't open a browser directly)
+--   FileName         string, default "BoostUI_Key.txt" -- where SaveKey stores the key
+--   OnSuccess        function()  -- called once verification passes
+--   OnFailure        function(reason: string)  -- called on a rejected key, non-fatal
+function BoostUI:CreateKeySystem(config)
+	config = config or {}
+	local theme = Themes[config.Theme or "DarkPurple"] or Themes.DarkPurple
+	local fileName = config.FileName or "BoostUI_Key.txt"
+
+	local KeySystem = {}
+
+	local function tryCachedKey()
+		if config.SaveKey == false then return nil end
+		if not (readfile and isfile) then return nil end
+		local ok, cached = pcall(function()
+			if isfile(fileName) then
+				return readfile(fileName)
+			end
+			return nil
+		end)
+		if ok then return cached end
+		return nil
+	end
+
+	local function persistKey(key)
+		if config.SaveKey == false then return end
+		if not writefile then return end
+		pcall(writefile, fileName, key)
+	end
+
+	local function validate(key)
+		if type(config.KeyCheck) == "function" then
+			local ok, isValid, reason = pcall(config.KeyCheck, key)
+			if not ok then
+				return false, "Validation error: " .. tostring(isValid)
+			end
+			return isValid, reason
+		end
+		local keys = config.Keys or {}
+		for _, k in ipairs(keys) do
+			if k == key then
+				return true
+			end
+		end
+		return false, "Invalid key."
+	end
+
+	-- Fast path: a cached key validates silently without showing the window at all.
+	local cached = tryCachedKey()
+	if cached and cached ~= "" then
+		local ok = validate(cached)
+		if ok then
+			if config.OnSuccess then
+				task.spawn(config.OnSuccess)
+			end
+			KeySystem.Skipped = true
+			return KeySystem
+		end
+	end
+
+	local ScreenGui = new("ScreenGui", {
+		Name = "BoostUI_KeySystem",
+		ResetOnSpawn = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Parent = PlayerGui,
+	})
+	KeySystem.ScreenGui = ScreenGui
+
+	local Main = new("Frame", {
+		Size = UDim2.fromOffset(340, 0),
+		Position = UDim2.new(0.5, 0, 0.5, 0),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = theme.Background,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Parent = ScreenGui,
+	})
+	corner(Main, 12)
+	stroke(Main, theme.Border, 1)
+	padding(Main, 20)
+	local Layout = new("UIListLayout", { Padding = UDim.new(0, 12), Parent = Main })
+
+	makeDraggable(Main, Main)
+
+	-- Entrance: fade + scale, matching window open animation
+	tween(Main, { Size = UDim2.fromOffset(340, 360), BackgroundTransparency = 0 }, 0.25, Enum.EasingStyle.Quint)
+
+	new("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 28),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBlack,
+		Text = config.Title or "BoostUI",
+		TextColor3 = theme.Accent,
+		TextSize = 22,
+		LayoutOrder = 1,
+		Parent = Main,
+	})
+
+	new("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 20),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		Text = config.Subtitle or "Welcome back. Enter your key to continue.",
+		TextColor3 = theme.SecondaryText,
+		TextSize = 13,
+		TextWrapped = true,
+		LayoutOrder = 2,
+		Parent = Main,
+	})
+
+	if config.Note then
+		new("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 16),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.Gotham,
+			Text = config.Note,
+			TextColor3 = theme.SecondaryText,
+			TextSize = 11,
+			LayoutOrder = 3,
+			Parent = Main,
+		})
+	end
+
+	local InputRow = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 38),
+		BackgroundColor3 = theme.ComponentBackground,
+		LayoutOrder = 4,
+		Parent = Main,
+	})
+	corner(InputRow, 8)
+	stroke(InputRow, theme.Border, 1)
+
+	local KeyBox = new("TextBox", {
+		Size = UDim2.new(1, -46, 1, 0),
+		Position = UDim2.fromOffset(12, 0),
+		BackgroundTransparency = 1,
+		PlaceholderText = "Enter key...",
+		PlaceholderColor3 = theme.SecondaryText,
+		Text = "",
+		TextColor3 = theme.Text,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = InputRow,
+	})
+
+	local hidden = true
+	local ShowHide = new("TextButton", {
+		Size = UDim2.fromOffset(30, 30),
+		Position = UDim2.new(1, -36, 0, 4),
+		BackgroundTransparency = 1,
+		Text = "show",
+		Font = Enum.Font.Gotham,
+		TextColor3 = theme.SecondaryText,
+		TextSize = 11,
+		AutoButtonColor = false,
+		Parent = InputRow,
+	})
+	ShowHide.MouseButton1Click:Connect(function()
+		hidden = not hidden
+		KeyBox.TextTransparency = 0 -- Roblox has no native masked TextBox; this toggles a visual hint only
+		ShowHide.Text = hidden and "show" or "hide"
+	end)
+
+	local StatusLabel = new("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 16),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		Text = "",
+		TextColor3 = theme.SecondaryText,
+		TextSize = 12,
+		LayoutOrder = 5,
+		Parent = Main,
+	})
+
+	local Spinner = new("Frame", {
+		Size = UDim2.fromOffset(16, 16),
+		BackgroundTransparency = 1,
+		LayoutOrder = 5,
+		Visible = false,
+		Parent = Main,
+	})
+	local SpinnerRing = new("Frame", {
+		Size = UDim2.fromOffset(16, 16),
+		BackgroundColor3 = theme.Accent,
+		Parent = Spinner,
+	})
+	corner(SpinnerRing, 8)
+	local spinnerConn
+	local function startSpinner()
+		Spinner.Visible = true
+		local rot = 0
+		spinnerConn = RunService.RenderStepped:Connect(function(dt)
+			rot = (rot + dt * 360) % 360
+			SpinnerRing.Rotation = rot
+		end)
+	end
+	local function stopSpinner()
+		Spinner.Visible = false
+		if spinnerConn then spinnerConn:Disconnect() end
+	end
+
+	local VerifyButton = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, 36),
+		BackgroundColor3 = theme.Accent,
+		Text = "Verify",
+		Font = Enum.Font.GothamBold,
+		TextColor3 = Color3.new(1, 1, 1),
+		TextSize = 14,
+		AutoButtonColor = false,
+		LayoutOrder = 6,
+		Parent = Main,
+	})
+	corner(VerifyButton, 8)
+
+	local BottomRow = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 20),
+		BackgroundTransparency = 1,
+		LayoutOrder = 7,
+		Parent = Main,
+	})
+	local GetKeyBtn = new("TextButton", {
+		Size = UDim2.new(0.5, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "Get Key",
+		Font = Enum.Font.Gotham,
+		TextColor3 = theme.Accent,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		AutoButtonColor = false,
+		Parent = BottomRow,
+	})
+	GetKeyBtn.MouseButton1Click:Connect(function()
+		if config.GetKeyLink then
+			if setclipboard then
+				pcall(setclipboard, config.GetKeyLink)
+				StatusLabel.Text = "Link copied to clipboard."
+				StatusLabel.TextColor3 = theme.Accent
+			else
+				StatusLabel.Text = config.GetKeyLink
+				StatusLabel.TextColor3 = theme.SecondaryText
+			end
+		end
+	end)
+
+	local RememberToggleState = config.SaveKey ~= false
+	local RememberBtn = new("TextButton", {
+		Size = UDim2.new(0.5, 0, 1, 0),
+		Position = UDim2.new(0.5, 0, 0, 0),
+		BackgroundTransparency = 1,
+		Text = RememberToggleState and "[x] Remember me" or "[ ] Remember me",
+		Font = Enum.Font.Gotham,
+		TextColor3 = theme.SecondaryText,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		AutoButtonColor = false,
+		Parent = BottomRow,
+	})
+	RememberBtn.MouseButton1Click:Connect(function()
+		RememberToggleState = not RememberToggleState
+		RememberBtn.Text = RememberToggleState and "[x] Remember me" or "[ ] Remember me"
+	end)
+
+	local function shake()
+		local orig = Main.Position
+		local seq = { 10, -10, 6, -6, 0 }
+		for _, offset in ipairs(seq) do
+			tween(Main, { Position = orig + UDim2.fromOffset(offset, 0) }, 0.04)
+			task.wait(0.04)
+		end
+	end
+
+	local verifying = false
+	local function attempt()
+		if verifying then return end
+		local key = KeyBox.Text
+		if key == "" then
+			StatusLabel.Text = "Enter a key first."
+			StatusLabel.TextColor3 = Color3.fromRGB(248, 113, 113)
+			return
+		end
+
+		verifying = true
+		VerifyButton.Text = ""
+		startSpinner()
+		StatusLabel.Text = "Verifying..."
+		StatusLabel.TextColor3 = theme.SecondaryText
+
+		task.spawn(function()
+			-- Yields here if KeyCheck performs an HTTP call to a trusted server;
+			-- the spinner keeps spinning for the duration since this runs off the input thread.
+			local ok, reason = validate(key)
+			stopSpinner()
+			VerifyButton.Text = "Verify"
+			verifying = false
+
+			if ok then
+				StatusLabel.Text = "Key accepted."
+				StatusLabel.TextColor3 = Color3.fromRGB(74, 222, 128)
+				if RememberToggleState then
+					persistKey(key)
+				end
+				tween(VerifyButton, { BackgroundColor3 = Color3.fromRGB(74, 222, 128) }, 0.15)
+				task.wait(0.35)
+				local closeTween = tween(Main, { BackgroundTransparency = 1, Size = UDim2.fromOffset(340, 0) }, 0.2)
+				closeTween.Completed:Connect(function()
+					ScreenGui:Destroy()
+				end)
+				if config.OnSuccess then
+					task.spawn(config.OnSuccess)
+				end
+			else
+				StatusLabel.Text = reason or "Invalid key."
+				StatusLabel.TextColor3 = Color3.fromRGB(248, 113, 113)
+				shake()
+				if config.OnFailure then
+					task.spawn(config.OnFailure, reason or "Invalid key.")
+				end
+			end
+		end)
+	end
+
+	VerifyButton.MouseButton1Click:Connect(attempt)
+	KeyBox.FocusLost:Connect(function(enterPressed)
+		if enterPressed then attempt() end
+	end)
+
+	KeySystem.Destroy = function()
+		ScreenGui:Destroy()
+	end
+
+	return KeySystem
+end
+
 return BoostUI
